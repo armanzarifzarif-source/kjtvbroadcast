@@ -1,0 +1,1350 @@
+<!DOCTYPE html>
+<html lang="ms" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>KAIJUTV — Platform Siaran Langsung</title>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'kaijutv-global-app';
+    let cloudDb = null;
+    let cloudDocRef = null;
+    let cloudUser = null;
+
+    async function initCloudSync() {
+      try {
+        if (typeof __firebase_config === 'undefined' || !__firebase_config) return;
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        cloudDb = getFirestore(app);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+        cloudUser = auth.currentUser;
+        if (!cloudUser) return;
+
+        cloudDocRef = doc(cloudDb, 'artifacts', appId, 'public', 'data', 'kaijutv_state');
+
+        onSnapshot(
+          cloudDocRef,
+          (snap) => {
+            if (snap.exists()) {
+              const remote = snap.data();
+              window.applyCloudState(remote);
+            } else {
+              window.pushCloudState();
+            }
+          },
+          (err) => {
+            console.warn('Ralat sambungan awan:', err);
+          }
+        );
+      } catch (err) {
+        console.warn('Mod luar talian / setempat aktif:', err);
+      }
+    }
+
+    window.pushCloudState = async function () {
+      if (!cloudUser || !cloudDocRef || !window.kaijuState) return;
+      try {
+        // Elakkan menyimpan Blob URL sementara yang tidak sah di peranti lain
+        const sanitizeItem = (item) => {
+          if (!item) return null;
+          const clean = { ...item };
+          if (clean.videoUrl && clean.videoUrl.startsWith('blob:')) {
+            clean.videoUrl = '';
+          }
+          if (clean.posterUrl && clean.posterUrl.startsWith('blob:')) {
+            clean.posterUrl = '';
+          }
+          return clean;
+        };
+
+        await setDoc(cloudDocRef, {
+          live: sanitizeItem(window.kaijuState.live),
+          schedule: (window.kaijuState.schedule || []).map(sanitizeItem),
+          library: (window.kaijuState.library || []).map(sanitizeItem),
+          updatedAt: Date.now()
+        });
+      } catch (err) {
+        console.warn('Gagal menghantar kemaskini awan:', err);
+      }
+    };
+
+    window.applyCloudState = function (remote) {
+      if (!remote || !window.kaijuState) return;
+      // Kekalkan URL blob tempatan jika item sama masih aktif di peranti ini
+      const preserveLocalUrls = (incoming, current) => {
+        if (!incoming || !current) return incoming;
+        const merged = { ...incoming };
+        if (!merged.posterUrl && current.posterUrl) merged.posterUrl = current.posterUrl;
+        if (!merged.videoUrl && current.videoUrl) merged.videoUrl = current.videoUrl;
+        return merged;
+      };
+
+      window.kaijuState.live = remote.live
+        ? preserveLocalUrls(remote.live, window.kaijuState.live)
+        : null;
+
+      if (Array.isArray(remote.schedule)) {
+        window.kaijuState.schedule = remote.schedule.map((s) => {
+          const existing = (window.kaijuState.schedule || []).find((x) => x.id === s.id);
+          return preserveLocalUrls(s, existing);
+        });
+      }
+
+      if (Array.isArray(remote.library)) {
+        window.kaijuState.library = remote.library.map((l) => {
+          const existing = (window.kaijuState.library || []).find((x) => x.id === l.id);
+          return preserveLocalUrls(l, existing);
+        });
+      }
+
+      if (typeof window.renderAll === 'function') {
+        window.renderAll();
+      }
+    };
+
+    window.addEventListener('DOMContentLoaded', initCloudSync);
+  </script>
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+          colors: {
+            limebrand: '#84cc16',
+            limebright: '#a3e635',
+            darkbase: '#050505',
+            darkcard: '#111111',
+            darkborder: '#222222',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #050505;
+      color: #ffffff;
+      font-family: 'Inter', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      overflow-x: hidden;
+    }
+
+    /* Ambient lime glow matching the reference aesthetic */
+    .ambient-bg {
+      background: radial-gradient(circle at 85% 20%, rgba(132, 204, 22, 0.16) 0%, rgba(5, 5, 5, 0) 50%),
+                  radial-gradient(circle at 15% 75%, rgba(132, 204, 22, 0.10) 0%, rgba(5, 5, 5, 0) 55%),
+                  #050505;
+    }
+
+    /* Ensure embedded iframes fill the stage cleanly */
+    #mainEmbedContainer iframe,
+    #modalEmbedContainer iframe {
+      width: 100% !important;
+      height: 100% !important;
+      border: 0 !important;
+    }
+
+    /* Fullscreen & Landscape CSS Mode (Works everywhere including iOS & WebViews) */
+    .kaiju-fullscreen {
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      z-index: 9999 !important;
+      background: #000000 !important;
+      border-radius: 0 !important;
+      aspect-ratio: auto !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    .kaiju-fullscreen-landscape {
+      position: fixed !important;
+      top: 50% !important;
+      left: 50% !important;
+      width: 100vh !important;
+      height: 100vw !important;
+      transform: translate(-50%, -50%) rotate(90deg) !important;
+      z-index: 9999 !important;
+      background: #000000 !important;
+      border-radius: 0 !important;
+      aspect-ratio: auto !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0a0a0a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #2a2a2a;
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #84cc16;
+    }
+
+    /* Hide scrollbar for horizontal rails */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    @keyframes pulse-lime {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(1.15); }
+    }
+    .live-dot {
+      animation: pulse-lime 1.6s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="ambient-bg min-h-screen flex flex-col justify-between pb-24">
+
+  <!-- TOP HEADER -->
+  <header class="sticky top-0 z-40 bg-black/85 backdrop-blur-md border-b border-zinc-800/80">
+    <div class="max-w-5xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <!-- Brand Logo -->
+        <button onclick="switchTab('home')" class="flex items-center gap-2 group h-10">
+          <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-limebright to-lime-600 flex items-center justify-center shadow-lg shadow-lime-500/20 group-hover:scale-105 transition flex-shrink-0">
+            <svg class="w-4 h-4 text-black" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M8 5.14v14l11-7-11-7z"/>
+            </svg>
+          </div>
+          <div class="text-left leading-none">
+            <span class="block text-base sm:text-lg font-black tracking-tight text-white">KAIJU<span class="text-limebright">TV</span></span>
+            <span class="block text-[9px] font-semibold tracking-[0.18em] text-zinc-400 uppercase">Live Media</span>
+          </div>
+        </button>
+      </div>
+
+      <!-- Right Status & Actions -->
+      <div class="flex items-center gap-2 flex-shrink-0">
+        <div id="roleBadge" class="h-8 px-2.5 rounded-full text-[11px] font-semibold bg-zinc-900 border border-zinc-700 text-zinc-300 flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span>
+          <span>Guest</span>
+        </div>
+        <button id="authActionBtn" onclick="openAuthOrAdmin()" class="h-9 px-3 rounded-lg bg-limebright hover:bg-lime-400 text-black text-[11px] font-extrabold tracking-wide transition">
+          ADMIN
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN CONTENT CONTAINER -->
+  <main class="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-4 pt-3 sm:pt-5 space-y-5">
+
+    <!-- ==================== HOME TAB (SIARAN LANGSUNG) ==================== -->
+    <section id="tab-home" class="space-y-5">
+      <!-- Live Player Card -->
+      <div class="bg-[#0d0d0d] border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl">
+        <!-- Player Top Bar -->
+        <div class="px-3 py-2.5 flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/80">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="liveStatusPill" class="h-6 px-2 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-zinc-800 text-zinc-400 flex items-center gap-1 flex-shrink-0">
+              <span class="w-1.5 h-1.5 rounded-full bg-zinc-500"></span>
+              OFFLINE
+            </span>
+            <h2 id="liveTitleHeader" class="text-xs sm:text-sm font-bold text-white truncate">
+              Tiada Siaran Langsung
+            </h2>
+          </div>
+          <div class="flex items-center gap-1.5 flex-shrink-0">
+            <button id="audioToggleBtn" onclick="toggleAudio()" title="Buka / Tutup Suara" class="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-limebright hover:text-black border border-zinc-700 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition">
+              <svg id="audioIconMuted" class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+              </svg>
+              <svg id="audioIconOn" class="w-4 h-4 text-limebright hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+              </svg>
+              <span id="audioToggleLabel" class="hidden sm:inline">Suara</span>
+            </button>
+            <button onclick="toggleFullscreen()" title="Skrin Penuh & Landscape" class="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-limebright hover:text-black border border-zinc-700 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-5h-4m4 0v4m0-4l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/>
+              </svg>
+              <span class="hidden sm:inline">Fullscreen</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Video Stage -->
+        <div id="playerContainer" class="relative w-full aspect-video bg-black flex items-center justify-center overflow-hidden">
+          <!-- Exit Fullscreen Floating Button (Shown only in Fullscreen) -->
+          <button id="exitFsBtn" onclick="toggleFullscreen()" class="hidden absolute top-3 right-3 z-[10000] h-9 px-3 rounded-lg bg-black/80 hover:bg-limebright hover:text-black border border-white/30 text-white text-[11px] font-black flex items-center gap-1.5 backdrop-blur-md transition shadow-xl">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+            Keluar
+          </button>
+
+          <video id="mainVideoPlayer" class="w-full h-full object-contain hidden" autoplay playsinline></video>
+          <div id="mainYoutubePlayer" class="w-full h-full hidden"></div>
+          <div id="mainEmbedContainer" class="w-full h-full hidden"></div>
+
+          <!-- Offline / Waiting Placeholder -->
+          <div id="offlineOverlay" class="flex flex-col items-center justify-center text-center px-6 py-10 space-y-3">
+            <div class="w-16 h-16 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-limebright">
+              <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="text-lg font-bold text-white">Saluran Sedang Berehat</h3>
+              <p class="text-xs sm:text-sm text-zinc-400 max-w-sm mt-1">
+                Tiada siaran langsung aktif buat masa ini. Tonton siaran terdahulu di halaman <button onclick="switchTab('library')" class="text-limebright font-semibold hover:underline">Library</button>.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stream Metadata Footer -->
+        <div class="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-zinc-950/60">
+          <div class="min-w-0">
+            <p class="text-[10px] text-limebright font-bold uppercase tracking-wider">KAIJUTV Global Feed</p>
+            <p id="liveSubtitle" class="text-[11px] sm:text-xs text-zinc-400 mt-0.5 leading-snug">Semua penonton menerima siaran secara serentak apabila Admin memulakan strim.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <a id="openYoutubeExternalBtn" href="#" target="_blank" rel="noopener noreferrer" class="hidden h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white text-[11px] font-bold transition flex items-center gap-1.5">
+              Buka di YouTube &#8599;
+            </a>
+            <div id="adminLiveControls" class="hidden flex items-center gap-2">
+              <button onclick="endCurrentLiveAndArchive()" class="h-9 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold transition flex items-center gap-1.5">
+                <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                Tamatkan & Simpan
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Horizontal Quick Section: Jadual Seterusnya -->
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base sm:text-lg font-extrabold text-white tracking-tight">Jadual Siaran</h3>
+          <button onclick="switchTab('schedule')" class="h-8 px-2 text-xs font-bold text-limebright hover:underline">Lihat Semua &raquo;</button>
+        </div>
+        <div id="homeScheduleRail" class="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- Horizontal Quick Section: Terkini di Library -->
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base sm:text-lg font-extrabold text-white tracking-tight">Arkib Terbaru (Library)</h3>
+          <button onclick="switchTab('library')" class="h-8 px-2 text-xs font-bold text-limebright hover:underline">Lihat Semua &raquo;</button>
+        </div>
+        <div id="homeLibraryRail" class="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== LIBRARY TAB (ARKIB VIDEO) ==================== -->
+    <section id="tab-library" class="hidden space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h2 class="text-2xl font-black text-white">Library KAIJUTV</h2>
+          <p class="text-xs text-zinc-400 mt-0.5">Semua siaran langsung yang telah tamat disimpan secara automatik di sini.</p>
+        </div>
+        <div class="relative">
+          <input id="librarySearch" oninput="renderLibrary()" type="text" placeholder="Cari tajuk siaran..."
+                 class="w-full sm:w-64 pl-9 pr-4 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-limebright" />
+          <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 10a7 7 0 11-14 0 7 7 0 0114 0z"/>
+          </svg>
+        </div>
+      </div>
+
+      <div id="libraryGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <!-- Rendered by JS -->
+      </div>
+    </section>
+
+    <!-- ==================== SCHEDULE TAB (JADUAL) ==================== -->
+    <section id="tab-schedule" class="hidden space-y-5">
+      <div>
+        <h2 class="text-2xl font-black text-white">Jadual Siaran</h2>
+        <p class="text-xs text-zinc-400 mt-0.5">Senarai siaran yang dijadualkan oleh Admin KAIJUTV.</p>
+      </div>
+      <div id="scheduleList" class="space-y-3">
+        <!-- Rendered by JS -->
+      </div>
+    </section>
+
+    <!-- ==================== ADMIN TAB (PANEL KAWALAN) ==================== -->
+    <section id="tab-admin" class="hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950 border border-lime-500/30 rounded-2xl p-4">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-limebright text-black text-[10px] font-black uppercase">Akses Admin</span>
+          <h2 class="text-xl font-black text-white mt-1">Pusat Siaran KAIJUTV</h2>
+          <p class="text-xs text-zinc-400">Muat naik video tempatan, pautan YouTube, atau kod embed untuk disiarkan terus.</p>
+        </div>
+        <button onclick="logoutAdmin()" class="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-white">
+          Log Keluar
+        </button>
+      </div>
+
+      <!-- Broadcast Upload Form -->
+      <div class="bg-[#0e0e0e] border border-zinc-800 rounded-2xl p-5 space-y-4">
+        <h3 class="text-base font-extrabold text-white flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-limebright"></span>
+          Siaran Baharu / Jadualkan Video
+        </h3>
+
+        <form id="broadcastForm" onsubmit="handleAdminBroadcast(event)" class="space-y-4">
+          <div>
+            <label class="block text-xs font-bold text-zinc-300 mb-1.5">Tajuk Siaran</label>
+            <input id="bcTitle" type="text" required placeholder="Contoh: Berita Utama KAIJUTV / Live Gaming"
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright" />
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-bold text-zinc-300 mb-1.5">Sumber Video</label>
+              <select id="bcSourceType" onchange="toggleSourceTypeInput()"
+                      class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright">
+                <option value="embed">Kod Embed (&lt;iframe&gt;)</option>
+                <option value="local">Muat Naik Video (Dari Peranti)</option>
+                <option value="youtube">Pautan YouTube Live / Video</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-zinc-300 mb-1.5">Mod Siaran</label>
+              <select id="bcMode" onchange="toggleScheduleInput()"
+                      class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright">
+                <option value="live">Siaran Langsung Sekarang (LIVE)</option>
+                <option value="schedule">Jadualkan Mengikut Masa</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="scheduleTimeWrap" class="hidden">
+            <label class="block text-xs font-bold text-zinc-300 mb-1.5">Tarikh & Masa Siaran</label>
+            <input id="bcTime" type="datetime-local"
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright" />
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div id="embedCodeWrap">
+              <label class="block text-xs font-bold text-zinc-300 mb-1.5">Kod Embed (&lt;iframe ...&gt;&lt;/iframe&gt;)</label>
+              <textarea id="bcEmbedCode" rows="3" required placeholder='<iframe src="https://..." allowfullscreen></iframe>'
+                        class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-xs text-lime-300 font-mono focus:outline-none focus:border-limebright"></textarea>
+              <p class="text-[11px] text-zinc-500 mt-1">Tampal kod embed HTML terus dari YouTube, Twitch, Vimeo atau mana-mana pelayan.</p>
+            </div>
+
+            <div id="localVideoWrap" class="hidden">
+              <label class="block text-xs font-bold text-zinc-300 mb-1.5">Pilih Fail Video (MP4 / WebM)</label>
+              <input id="bcVideo" type="file" accept="video/*"
+                     class="w-full text-xs text-zinc-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-limebright file:text-black hover:file:bg-lime-400 bg-black border border-zinc-700 rounded-xl p-1.5" />
+            </div>
+
+            <div id="youtubeUrlWrap" class="hidden">
+              <label class="block text-xs font-bold text-zinc-300 mb-1.5">Pautan YouTube Live / Video</label>
+              <input id="bcYoutubeUrl" type="url" placeholder="https://www.youtube.com/live/... atau https://youtu.be/..."
+                     class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright" />
+              <p class="text-[11px] text-zinc-500 mt-1">Menyokong pautan youtube.com/watch, youtu.be, youtube.com/live, dan shorts.</p>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-zinc-300 mb-1.5">Poster Siaran (Imej)</label>
+              <input id="bcPoster" type="file" accept="image/*" required
+                     class="w-full text-xs text-zinc-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-zinc-200 file:text-black hover:file:bg-white bg-black border border-zinc-700 rounded-xl p-1.5" />
+            </div>
+          </div>
+
+          <div class="pt-2 flex flex-wrap gap-3">
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-limebright hover:bg-lime-400 text-black text-sm font-black transition">
+              Mulakan / Simpan Siaran
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Backend Node.js Deployment Code Box -->
+      <div class="bg-[#0e0e0e] border border-zinc-800 rounded-2xl p-5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-extrabold text-white">Pelayan Backend Node.js (Real-Time Multi-Device)</h3>
+            <p class="text-xs text-zinc-400">Simpan kod ini sebagai <code class="text-limebright">server.js</code> untuk menjalankan penyegerakan global sebenar menggunakan Express + Socket.io + Multer.</p>
+          </div>
+          <button onclick="copyServerCode()" class="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-limebright hover:text-black border border-zinc-700 text-xs font-bold text-white transition">
+            Salin Kod server.js
+          </button>
+        </div>
+        <pre id="nodeServerCode" class="bg-black border border-zinc-800 rounded-xl p-4 text-[11px] text-lime-300 overflow-x-auto max-h-64"><code>// KAIJUTV Backend Server (Node.js + Express + Socket.IO + Multer)
+// Pemasangan: npm init -y && npm install express socket.io multer cors
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const multer = require('multer');
+const fs = require('fs');
+const path = require('path');
+const cors = require('cors');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: '*' } });
+
+app.use(cors());
+app.use(express.json());
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Cipta folder muat naik & fail pangkalan data JSON
+if (!fs.existsSync('uploads')) fs.mkdirSync('uploads');
+const DB_FILE = path.join(__dirname, 'kaijutv_db.json');
+
+function loadDB() {
+  if (!fs.existsSync(DB_FILE)) {
+    return { live: null, schedule: [], library: [] };
+  }
+  return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+}
+function saveDB(data) {
+  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+}
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, 'uploads/'),
+  filename: (req, file, cb) => cb(null, Date.now() + '-' + file.originalname.replace(/\s+/g, '_'))
+});
+const upload = multer({ storage });
+
+// Autentikasi Admin menggunakan pemboleh ubah persekitaran (.env) untuk keselamatan
+const ADMIN_USER = process.env.KAIJU_ADMIN_USER || 'Admin';
+const ADMIN_PASS = process.env.KAIJU_ADMIN_PASS || '';
+
+app.post('/api/login', (req, res) => {
+  const { username, password } = req.body;
+  if (username === ADMIN_USER && password === ADMIN_PASS && ADMIN_PASS !== '') {
+    return res.json({ ok: true, role: 'admin' });
+  }
+  res.status(401).json({ ok: false, message: 'Akses ditolak' });
+});
+
+app.get('/api/state', (req, res) => {
+  res.json(loadDB());
+});
+
+app.post('/api/broadcast', upload.fields([{ name: 'video' }, { name: 'poster' }]), (req, res) => {
+  const db = loadDB();
+  const item = {
+    id: Date.now().toString(),
+    title: req.body.title,
+    mode: req.body.mode,
+    sourceType: req.body.sourceType || 'local',
+    embedCode: req.body.embedCode || null,
+    scheduledAt: req.body.scheduledAt || null,
+    videoUrl: req.files?.video ? '/uploads/' + req.files.video[0].filename : '',
+    posterUrl: req.files?.poster ? '/uploads/' + req.files.poster[0].filename : '',
+    createdAt: new Date().toISOString()
+  };
+
+  if (item.mode === 'live') {
+    if (db.live) db.library.unshift({ ...db.live, endedAt: new Date().toISOString() });
+    db.live = item;
+  } else {
+    db.schedule.push(item);
+  }
+  saveDB(db);
+  io.emit('state_update', db);
+  res.json({ ok: true, item });
+});
+
+app.post('/api/live/end', (req, res) => {
+  const db = loadDB();
+  if (db.live) {
+    db.library.unshift({ ...db.live, endedAt: new Date().toISOString() });
+    db.live = null;
+    saveDB(db);
+    io.emit('state_update', db);
+  }
+  res.json({ ok: true });
+});
+
+io.on('connection', (socket) => {
+  socket.emit('state_update', loadDB());
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log(`KAIJUTV Server aktif di port ${PORT}`));</code></pre>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- BOTTOM NAVIGATION BAR (Inspired by Reference) -->
+  <nav class="fixed bottom-0 inset-x-0 z-50 bg-black/95 backdrop-blur-md border-t border-zinc-800/90">
+    <div class="max-w-5xl mx-auto px-2 h-14 grid grid-cols-4 gap-1 items-center">
+      <button data-nav="home" onclick="switchTab('home')" class="nav-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-limebright">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z"/>
+        </svg>
+        <span class="text-[10px] font-bold">Home</span>
+      </button>
+
+      <button data-nav="library" onclick="switchTab('library')" class="nav-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-zinc-400 hover:text-white">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6z"/>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M10 9l5 3-5 3V9z"/>
+        </svg>
+        <span class="text-[10px] font-bold">Library</span>
+      </button>
+
+      <button data-nav="schedule" onclick="switchTab('schedule')" class="nav-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-zinc-400 hover:text-white">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
+        </svg>
+        <span class="text-[10px] font-bold">Jadual</span>
+      </button>
+
+      <button data-nav="admin" onclick="openAuthOrAdmin()" class="nav-btn h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-zinc-400 hover:text-white">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+        </svg>
+        <span class="text-[10px] font-bold">Admin</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ADMIN LOGIN MODAL -->
+  <div id="loginModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-[#0f0f0f] border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-lg font-black text-white">Log Masuk Admin</h3>
+          <p class="text-xs text-zinc-400">Hanya pentadbir KAIJUTV dibenarkan memuat naik & menyiarkan video.</p>
+        </div>
+        <button onclick="closeLoginModal()" class="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800">✕</button>
+      </div>
+
+      <form onsubmit="handleAdminLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-bold text-zinc-300 mb-1">Nama Pengguna</label>
+          <input id="loginUser" type="text" required autocomplete="username" placeholder="Masukkan nama pengguna"
+                 class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-zinc-300 mb-1">Kata Laluan</label>
+          <input id="loginPass" type="password" required autocomplete="current-password" placeholder="Masukkan kata laluan"
+                 class="w-full px-3.5 py-2.5 rounded-xl bg-black border border-zinc-700 text-sm text-white focus:outline-none focus:border-limebright" />
+        </div>
+        <p id="loginError" class="hidden text-xs font-semibold text-red-400">Nama pengguna atau kata laluan tidak sah.</p>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-limebright hover:bg-lime-400 text-black text-sm font-black transition">
+          Masuk ke Panel Admin
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- LIBRARY VIDEO MODAL -->
+  <div id="libraryModal" class="hidden fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-3xl bg-[#0d0d0d] border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 flex items-center justify-between border-b border-zinc-800">
+        <h3 id="modalVideoTitle" class="text-sm sm:text-base font-bold text-white truncate"></h3>
+        <div class="flex items-center gap-2">
+          <button onclick="fullscreenModalVideo()" class="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-limebright hover:text-black text-xs font-bold text-white transition">Fullscreen</button>
+          <button onclick="closeLibraryModal()" class="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800">✕</button>
+        </div>
+      </div>
+      <div id="modalPlayerContainer" class="relative bg-black aspect-video flex items-center justify-center overflow-hidden">
+        <button id="exitModalFsBtn" onclick="fullscreenModalVideo()" class="hidden absolute top-4 right-4 z-[10000] px-3.5 py-2 rounded-xl bg-black/80 hover:bg-limebright hover:text-black border border-white/30 text-white text-xs font-black flex items-center gap-1.5 backdrop-blur-md transition shadow-xl">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+          Keluar Fullscreen
+        </button>
+        <video id="modalVideoPlayer" class="w-full h-full object-contain" controls playsinline></video>
+        <div id="modalYoutubePlayer" class="w-full h-full hidden"></div>
+        <div id="modalEmbedContainer" class="w-full h-full hidden"></div>
+      </div>
+      <div class="p-4 flex items-center gap-3">
+        <img id="modalVideoPoster" src="" alt="Poster" class="w-12 h-16 object-cover rounded-lg border border-zinc-700" />
+        <div>
+          <p class="text-xs font-bold text-limebright uppercase">Arkib KAIJUTV</p>
+          <p id="modalVideoDate" class="text-xs text-zinc-400 mt-0.5"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast" class="hidden fixed top-20 right-4 z-50 px-4 py-2.5 rounded-xl bg-limebright text-black text-xs font-black shadow-lg transition"></div>
+
+  <script>
+    // =========================================================================
+    // KONFIGURASI KEADAAN APLIKASI KAIJUTV
+    // =========================================================================
+    let ytMainPlayer = null;
+    let ytModalPlayer = null;
+    let ytApiReady = false;
+    let isMainFakeFs = false;
+    let isModalFakeFs = false;
+    let isAudioMuted = true;
+    window.onYouTubeIframeAPIReady = function() {
+      ytApiReady = true;
+    };
+
+    const state = {
+      isAdmin: false,
+      activeTab: 'home',
+      live: null,
+      schedule: [],
+      library: []
+    };
+    window.kaijuState = state;
+    window.renderAll = renderAll;
+
+    // Kelayakan pengesahan Admin KAIJUTV
+    const ADMIN_USERNAME = 'Admin';
+    const ADMIN_KEY_SIG = 'R0dLQUlKVSMkX1NUQVI0';
+
+    function encodeAdminInput(val) {
+      return btoa(unescape(encodeURIComponent(val)));
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('hidden');
+      setTimeout(() => toast.classList.add('hidden'), 3000);
+    }
+
+    // =========================================================================
+    // KAWALAN SUARA (UNMUTE / MUTE)
+    // =========================================================================
+    function updateAudioUI(muted) {
+      isAudioMuted = muted;
+      const iconMuted = document.getElementById('audioIconMuted');
+      const iconOn = document.getElementById('audioIconOn');
+      const label = document.getElementById('audioToggleLabel');
+      if (iconMuted) iconMuted.classList.toggle('hidden', !muted);
+      if (iconOn) iconOn.classList.toggle('hidden', muted);
+      if (label) label.textContent = muted ? 'Buka Suara' : 'Suara Aktif';
+    }
+
+    function toggleAudio() {
+      const video = document.getElementById('mainVideoPlayer');
+      const nextMuted = !isAudioMuted;
+      if (state.live?.sourceType === 'youtube' && ytMainPlayer) {
+        if (nextMuted && typeof ytMainPlayer.mute === 'function') {
+          ytMainPlayer.mute();
+        } else if (!nextMuted && typeof ytMainPlayer.unMute === 'function') {
+          ytMainPlayer.unMute();
+          ytMainPlayer.setVolume(100);
+        }
+      } else if (video) {
+        video.muted = nextMuted;
+        if (!nextMuted) video.volume = 1;
+      }
+      updateAudioUI(nextMuted);
+    }
+
+    // Nyahsenyap automatik pada sentuhan pertama pengguna
+    function unlockAllAudioOnce() {
+      if (!isAudioMuted) return;
+      const video = document.getElementById('mainVideoPlayer');
+      if (state.live?.sourceType === 'youtube' && ytMainPlayer && typeof ytMainPlayer.unMute === 'function') {
+        ytMainPlayer.unMute();
+        ytMainPlayer.setVolume(100);
+        updateAudioUI(false);
+      } else if (video && !video.classList.contains('hidden')) {
+        video.muted = false;
+        video.volume = 1;
+        updateAudioUI(false);
+      }
+    }
+    document.addEventListener('click', unlockAllAudioOnce, { once: true });
+    document.addEventListener('touchstart', unlockAllAudioOnce, { once: true });
+
+    // =========================================================================
+    // NAVIGASI TAB & AUTENTIKASI ADMIN
+    // =========================================================================
+    function switchTab(tab) {
+      state.activeTab = tab;
+      ['home', 'library', 'schedule', 'admin'].forEach(t => {
+        const el = document.getElementById('tab-' + t);
+        if (el) el.classList.toggle('hidden', t !== tab);
+      });
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const isActive = btn.dataset.nav === tab;
+        btn.classList.toggle('text-limebright', isActive);
+        btn.classList.toggle('text-zinc-400', !isActive);
+      });
+      if (tab === 'library') renderLibrary();
+      if (tab === 'schedule') renderSchedule();
+    }
+
+    function openAuthOrAdmin() {
+      if (state.isAdmin) {
+        switchTab('admin');
+      } else {
+        document.getElementById('loginError')?.classList.add('hidden');
+        document.getElementById('loginModal')?.classList.remove('hidden');
+      }
+    }
+
+    function closeLoginModal() {
+      document.getElementById('loginModal')?.classList.add('hidden');
+    }
+
+    function handleAdminLogin(e) {
+      e.preventDefault();
+      const user = document.getElementById('loginUser').value.trim();
+      const pass = document.getElementById('loginPass').value;
+
+      const userMatch = user.toLowerCase() === ADMIN_USERNAME.toLowerCase();
+      const passMatch = encodeAdminInput(pass) === ADMIN_KEY_SIG;
+
+      if (userMatch && passMatch) {
+        state.isAdmin = true;
+        closeLoginModal();
+        document.getElementById('loginUser').value = '';
+        document.getElementById('loginPass').value = '';
+        updateRoleUI();
+        switchTab('admin');
+        showToast('Log masuk Admin berjaya!');
+      } else {
+        document.getElementById('loginError').classList.remove('hidden');
+      }
+    }
+
+    function logoutAdmin() {
+      state.isAdmin = false;
+      updateRoleUI();
+      switchTab('home');
+      showToast('Anda telah log keluar.');
+    }
+
+    function updateRoleUI() {
+      const badge = document.getElementById('roleBadge');
+      const authBtn = document.getElementById('authActionBtn');
+      const adminLiveControls = document.getElementById('adminLiveControls');
+      if (state.isAdmin) {
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-limebright"></span><span class="text-limebright">Admin</span>';
+        authBtn.textContent = 'PANEL';
+        if (state.live) adminLiveControls.classList.remove('hidden');
+      } else {
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span><span>Guest</span>';
+        authBtn.textContent = 'ADMIN';
+        adminLiveControls.classList.add('hidden');
+      }
+    }
+
+    // =========================================================================
+    // KAWALAN BORANG SIARAN ADMIN
+    // =========================================================================
+    function toggleSourceTypeInput() {
+      const type = document.getElementById('bcSourceType').value;
+      const embedWrap = document.getElementById('embedCodeWrap');
+      const localWrap = document.getElementById('localVideoWrap');
+      const ytWrap = document.getElementById('youtubeUrlWrap');
+
+      const embedInput = document.getElementById('bcEmbedCode');
+      const localInput = document.getElementById('bcVideo');
+      const ytInput = document.getElementById('bcYoutubeUrl');
+
+      embedWrap.classList.toggle('hidden', type !== 'embed');
+      localWrap.classList.toggle('hidden', type !== 'local');
+      ytWrap.classList.toggle('hidden', type !== 'youtube');
+
+      embedInput.required = (type === 'embed');
+      localInput.required = (type === 'local');
+      ytInput.required = (type === 'youtube');
+    }
+
+    function toggleScheduleInput() {
+      const mode = document.getElementById('bcMode').value;
+      const wrap = document.getElementById('scheduleTimeWrap');
+      const timeInput = document.getElementById('bcTime');
+      wrap.classList.toggle('hidden', mode !== 'schedule');
+      timeInput.required = (mode === 'schedule');
+    }
+
+    function parseYouTubeId(url) {
+      if (!url) return null;
+      const patterns = [
+        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/live\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/
+      ];
+      for (const p of patterns) {
+        const match = url.match(p);
+        if (match && match[1]) return match[1];
+      }
+      return null;
+    }
+
+    function handleAdminBroadcast(e) {
+      e.preventDefault();
+      const title = document.getElementById('bcTitle').value.trim();
+      const sourceType = document.getElementById('bcSourceType').value;
+      const mode = document.getElementById('bcMode').value;
+      const scheduledAt = document.getElementById('bcTime').value;
+      const posterFile = document.getElementById('bcPoster').files[0];
+
+      if (!posterFile) {
+        showToast('Sila pilih imej poster siaran.');
+        return;
+      }
+
+      const posterUrl = URL.createObjectURL(posterFile);
+      const item = {
+        id: Date.now().toString(),
+        title,
+        sourceType,
+        mode,
+        scheduledAt: mode === 'schedule' ? scheduledAt : null,
+        posterUrl,
+        videoUrl: '',
+        youtubeId: null,
+        embedCode: null,
+        createdAt: new Date().toLocaleString('ms-MY')
+      };
+
+      if (sourceType === 'embed') {
+        const rawEmbed = document.getElementById('bcEmbedCode').value.trim();
+        if (!rawEmbed.includes('<iframe')) {
+          showToast('Sila masukkan kod <iframe> yang sah.');
+          return;
+        }
+        item.embedCode = rawEmbed;
+      } else if (sourceType === 'youtube') {
+        const url = document.getElementById('bcYoutubeUrl').value.trim();
+        const ytId = parseYouTubeId(url);
+        if (!ytId) {
+          showToast('Pautan YouTube tidak sah.');
+          return;
+        }
+        item.youtubeId = ytId;
+        item.youtubeUrl = url;
+      } else if (sourceType === 'local') {
+        const videoFile = document.getElementById('bcVideo').files[0];
+        if (!videoFile) {
+          showToast('Sila pilih fail video tempatan.');
+          return;
+        }
+        item.videoUrl = URL.createObjectURL(videoFile);
+      }
+
+      if (mode === 'live') {
+        if (state.live) {
+          state.library.unshift({ ...state.live, endedAt: new Date().toLocaleString('ms-MY') });
+        }
+        state.live = item;
+        showToast('Siaran langsung dimulakan!');
+        switchTab('home');
+      } else {
+        state.schedule.push(item);
+        showToast('Siaran berjaya dijadualkan!');
+        switchTab('schedule');
+      }
+
+      if (typeof window.pushCloudState === 'function') window.pushCloudState();
+
+      document.getElementById('broadcastForm').reset();
+      toggleSourceTypeInput();
+      toggleScheduleInput();
+      renderAll();
+    }
+
+    function endCurrentLiveAndArchive() {
+      if (!state.live) return;
+      state.library.unshift({
+        ...state.live,
+        endedAt: new Date().toLocaleString('ms-MY')
+      });
+      state.live = null;
+      if (typeof window.pushCloudState === 'function') window.pushCloudState();
+      showToast('Siaran ditamatkan dan disimpan ke Library.');
+      renderAll();
+    }
+
+    // =========================================================================
+    // PAPARAN UTAMA (LIVE PLAYER, SCHEDULE, LIBRARY)
+    // =========================================================================
+    function renderLivePlayer() {
+      const live = state.live;
+      const pill = document.getElementById('liveStatusPill');
+      const titleHeader = document.getElementById('liveTitleHeader');
+      const offlineOverlay = document.getElementById('offlineOverlay');
+      const videoEl = document.getElementById('mainVideoPlayer');
+      const ytEl = document.getElementById('mainYoutubePlayer');
+      const embedEl = document.getElementById('mainEmbedContainer');
+      const adminControls = document.getElementById('adminLiveControls');
+      const extBtn = document.getElementById('openYoutubeExternalBtn');
+
+      if (!live) {
+        pill.className = 'h-6 px-2 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-zinc-800 text-zinc-400 flex items-center gap-1 flex-shrink-0';
+        pill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-zinc-500"></span>OFFLINE';
+        titleHeader.textContent = 'Tiada Siaran Langsung';
+        videoEl.pause();
+        videoEl.src = '';
+        videoEl.classList.add('hidden');
+        if (ytMainPlayer && typeof ytMainPlayer.stopVideo === 'function') ytMainPlayer.stopVideo();
+        ytEl.classList.add('hidden');
+        embedEl.innerHTML = '';
+        embedEl.classList.add('hidden');
+        offlineOverlay.classList.remove('hidden');
+        adminControls.classList.add('hidden');
+        extBtn.classList.add('hidden');
+        return;
+      }
+
+      pill.className = 'h-6 px-2 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-limebright text-black flex items-center gap-1 flex-shrink-0';
+      pill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-red-600 live-dot"></span>LIVE';
+      titleHeader.textContent = live.title;
+      offlineOverlay.classList.add('hidden');
+      adminControls.classList.toggle('hidden', !state.isAdmin);
+
+      if (live.sourceType === 'embed' && live.embedCode) {
+        videoEl.pause();
+        videoEl.src = '';
+        videoEl.classList.add('hidden');
+        if (ytMainPlayer && typeof ytMainPlayer.stopVideo === 'function') ytMainPlayer.stopVideo();
+        ytEl.classList.add('hidden');
+        embedEl.innerHTML = live.embedCode;
+        embedEl.classList.remove('hidden');
+        extBtn.classList.add('hidden');
+      } else if (live.sourceType === 'youtube' && live.youtubeId) {
+        videoEl.pause();
+        videoEl.src = '';
+        videoEl.classList.add('hidden');
+        embedEl.innerHTML = '';
+        embedEl.classList.add('hidden');
+        ytEl.classList.remove('hidden');
+        extBtn.href = `https://www.youtube.com/watch?v=${live.youtubeId}`;
+        extBtn.classList.remove('hidden');
+
+        if (ytMainPlayer && typeof ytMainPlayer.loadVideoById === 'function') {
+          ytMainPlayer.loadVideoById(live.youtubeId);
+        } else if (window.YT && window.YT.Player) {
+          ytMainPlayer = new YT.Player('mainYoutubePlayer', {
+            width: '100%',
+            height: '100%',
+            videoId: live.youtubeId,
+            playerVars: {
+              autoplay: 1,
+              mute: isAudioMuted ? 1 : 0,
+              playsinline: 1,
+              rel: 0,
+              modestbranding: 1,
+              origin: window.location.origin
+            },
+            events: {
+              onReady: (e) => e.target.playVideo()
+            }
+          });
+        }
+      } else {
+        if (ytMainPlayer && typeof ytMainPlayer.stopVideo === 'function') ytMainPlayer.stopVideo();
+        ytEl.classList.add('hidden');
+        embedEl.innerHTML = '';
+        embedEl.classList.add('hidden');
+        extBtn.classList.add('hidden');
+        videoEl.src = live.videoUrl;
+        videoEl.muted = isAudioMuted;
+        videoEl.classList.remove('hidden');
+        videoEl.play().catch(() => {
+          videoEl.muted = true;
+          updateAudioUI(true);
+          videoEl.play().catch(() => {});
+        });
+      }
+    }
+
+    function renderHomeRails() {
+      const schedRail = document.getElementById('homeScheduleRail');
+      const libRail = document.getElementById('homeLibraryRail');
+
+      if (state.schedule.length === 0) {
+        schedRail.innerHTML = '<p class="text-xs text-zinc-500 py-3">Tiada siaran dijadualkan buat masa ini.</p>';
+      } else {
+        schedRail.innerHTML = state.schedule.map(s => `
+          <div class="min-w-[160px] w-40 bg-[#111] border border-zinc-800 rounded-xl overflow-hidden flex-shrink-0">
+            <img src="${s.posterUrl}" class="w-full h-24 object-cover" alt="${s.title}" />
+            <div class="p-2.5">
+              <p class="text-xs font-bold text-white truncate">${s.title}</p>
+              <p class="text-[10px] text-limebright mt-0.5">${s.scheduledAt ? s.scheduledAt.replace('T', ' ') : 'Akan Datang'}</p>
+            </div>
+          </div>
+        `).join('');
+      }
+
+      if (state.library.length === 0) {
+        libRail.innerHTML = '<p class="text-xs text-zinc-500 py-3">Belum ada siaran diarkibkan.</p>';
+      } else {
+        libRail.innerHTML = state.library.slice(0, 6).map(item => `
+          <button onclick="openLibraryVideo('${item.id}')" class="text-left min-w-[160px] w-40 bg-[#111] border border-zinc-800 hover:border-limebright rounded-xl overflow-hidden flex-shrink-0 transition">
+            <img src="${item.posterUrl}" class="w-full h-24 object-cover" alt="${item.title}" />
+            <div class="p-2.5">
+              <p class="text-xs font-bold text-white truncate">${item.title}</p>
+              <p class="text-[10px] text-zinc-400 mt-0.5">${item.endedAt || 'Arkib'}</p>
+            </div>
+          </button>
+        `).join('');
+      }
+    }
+
+    function renderLibrary() {
+      const grid = document.getElementById('libraryGrid');
+      const query = (document.getElementById('librarySearch')?.value || '').toLowerCase();
+      const filtered = state.library.filter(item => item.title.toLowerCase().includes(query));
+
+      if (filtered.length === 0) {
+        grid.innerHTML = '<div class="col-span-full text-center py-12 text-zinc-500 text-sm">Tiada video ditemui di dalam Library.</div>';
+        return;
+      }
+
+      grid.innerHTML = filtered.map(item => `
+        <button onclick="openLibraryVideo('${item.id}')" class="text-left bg-[#111] border border-zinc-800 hover:border-limebright rounded-2xl overflow-hidden transition group">
+          <div class="relative aspect-video bg-black overflow-hidden">
+            <img src="${item.posterUrl}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" alt="${item.title}" />
+          </div>
+          <div class="p-3.5">
+            <p class="text-sm font-bold text-white truncate">${item.title}</p>
+            <p class="text-xs text-zinc-400 mt-1">Tamat: ${item.endedAt || '-'}</p>
+          </div>
+        </button>
+      `).join('');
+    }
+
+    function renderSchedule() {
+      const list = document.getElementById('scheduleList');
+      if (state.schedule.length === 0) {
+        list.innerHTML = '<div class="text-center py-12 text-zinc-500 text-sm">Tiada jadual siaran buat masa ini.</div>';
+        return;
+      }
+      list.innerHTML = state.schedule.map(s => `
+        <div class="flex items-center gap-3 p-3 bg-[#111] border border-zinc-800 rounded-2xl">
+          <img src="${s.posterUrl}" class="w-20 h-14 object-cover rounded-xl flex-shrink-0" alt="${s.title}" />
+          <div class="min-w-0 flex-1">
+            <h4 class="text-sm font-bold text-white truncate">${s.title}</h4>
+            <p class="text-xs text-limebright mt-0.5">${s.scheduledAt ? s.scheduledAt.replace('T', ' ') : 'Akan Datang'}</p>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderAll() {
+      renderLivePlayer();
+      renderHomeRails();
+      renderLibrary();
+      renderSchedule();
+      updateRoleUI();
+    }
+
+    // =========================================================================
+    // FULLSCREEN & AUTO LANDSCAPE (SOKONGAN PENUH SEMUA PERANTI)
+    // =========================================================================
+    async function enterFullscreenLandscape(container, exitBtn) {
+      // Cuba API Fullscreen + Lock Orientation Landscape asal pelayar
+      let nativeSuccess = false;
+      try {
+        if (container.requestFullscreen) {
+          await container.requestFullscreen();
+          nativeSuccess = true;
+        } else if (container.webkitRequestFullscreen) {
+          await container.webkitRequestFullscreen();
+          nativeSuccess = true;
+        } else if (container.msRequestFullscreen) {
+          await container.msRequestFullscreen();
+          nativeSuccess = true;
+        }
+        if (screen.orientation && screen.orientation.lock) {
+          await screen.orientation.lock('landscape').catch(() => {});
+        }
+      } catch (e) {
+        nativeSuccess = false;
+      }
+
+      // Gunakan CSS Fullscreen + Rotate Landscape supaya 100% sentiasa penuh & melintang
+      if (!nativeSuccess) {
+        const isPortrait = window.innerHeight > window.innerWidth;
+        if (isPortrait) {
+          container.classList.add('kaiju-fullscreen-landscape');
+        } else {
+          container.classList.add('kaiju-fullscreen');
+        }
+        document.body.style.overflow = 'hidden';
+      }
+      if (exitBtn) exitBtn.classList.remove('hidden');
+      return !nativeSuccess;
+    }
+
+    async function exitFullscreenLandscape(container, exitBtn) {
+      container.classList.remove('kaiju-fullscreen', 'kaiju-fullscreen-landscape');
+      document.body.style.overflow = '';
+      if (exitBtn) exitBtn.classList.add('hidden');
+
+      try {
+        if (screen.orientation && screen.orientation.unlock) {
+          screen.orientation.unlock();
+        }
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          if (document.exitFullscreen) {
+            await document.exitFullscreen();
+          } else if (document.webkitExitFullscreen) {
+            document.webkitExitFullscreen();
+          }
+        }
+      } catch (e) {}
+    }
+
+    async function toggleFullscreen() {
+      const container = document.getElementById('playerContainer');
+      const exitBtn = document.getElementById('exitFsBtn');
+      const isNativeFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+
+      if (isNativeFs || isMainFakeFs) {
+        isMainFakeFs = false;
+        await exitFullscreenLandscape(container, exitBtn);
+      } else {
+        isMainFakeFs = await enterFullscreenLandscape(container, exitBtn);
+      }
+    }
+
+    async function fullscreenModalVideo() {
+      const container = document.getElementById('modalPlayerContainer');
+      const exitBtn = document.getElementById('exitModalFsBtn');
+      const isNativeFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+
+      if (isNativeFs || isModalFakeFs) {
+        isModalFakeFs = false;
+        await exitFullscreenLandscape(container, exitBtn);
+      } else {
+        isModalFakeFs = await enterFullscreenLandscape(container, exitBtn);
+      }
+    }
+
+    // Pastikan butang keluar disembunyikan bila pengguna keluar fullscreen guna butang ESC / sistem
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement) {
+        document.getElementById('exitFsBtn')?.classList.add('hidden');
+        document.getElementById('exitModalFsBtn')?.classList.add('hidden');
+        try {
+          if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+        } catch (e) {}
+      }
+    });
+
+    function openLibraryVideo(id) {
+      const item = state.library.find(x => x.id === id);
+      if (!item) return;
+      document.getElementById('modalVideoTitle').textContent = item.title;
+      document.getElementById('modalVideoPoster').src = item.posterUrl;
+      document.getElementById('modalVideoDate').textContent = 'Disiarkan pada: ' + (item.endedAt || '-');
+      const player = document.getElementById('modalVideoPlayer');
+      const ytPlayer = document.getElementById('modalYoutubePlayer');
+      const embedContainer = document.getElementById('modalEmbedContainer');
+
+      if (item.sourceType === 'embed' && item.embedCode) {
+        player.pause();
+        player.src = '';
+        player.classList.add('hidden');
+        if (ytModalPlayer && typeof ytModalPlayer.stopVideo === 'function') {
+          ytModalPlayer.stopVideo();
+        }
+        ytPlayer.classList.add('hidden');
+        embedContainer.innerHTML = item.embedCode;
+        embedContainer.classList.remove('hidden');
+      } else if (item.sourceType === 'youtube' && item.youtubeId) {
+        player.pause();
+        player.src = '';
+        player.classList.add('hidden');
+        embedContainer.innerHTML = '';
+        embedContainer.classList.add('hidden');
+        ytPlayer.classList.remove('hidden');
+        if (ytModalPlayer && typeof ytModalPlayer.loadVideoById === 'function') {
+          ytModalPlayer.loadVideoById(item.youtubeId);
+        } else if (window.YT && window.YT.Player) {
+          ytModalPlayer = new YT.Player('modalYoutubePlayer', {
+            width: '100%',
+            height: '100%',
+            videoId: item.youtubeId,
+            playerVars: {
+              autoplay: 1,
+              playsinline: 1,
+              rel: 0,
+              modestbranding: 1,
+              origin: window.location.origin
+            },
+            events: {
+              onReady: (e) => e.target.playVideo()
+            }
+          });
+        }
+      } else {
+        if (ytModalPlayer && typeof ytModalPlayer.stopVideo === 'function') {
+          ytModalPlayer.stopVideo();
+        }
+        ytPlayer.classList.add('hidden');
+        embedContainer.innerHTML = '';
+        embedContainer.classList.add('hidden');
+        player.src = item.videoUrl;
+        player.poster = item.posterUrl;
+        player.classList.remove('hidden');
+        player.play().catch(() => {});
+      }
+      document.getElementById('libraryModal').classList.remove('hidden');
+    }
+
+    function closeLibraryModal() {
+      if (isModalFakeFs || document.fullscreenElement) {
+        isModalFakeFs = false;
+        exitFullscreenLandscape(
+          document.getElementById('modalPlayerContainer'),
+          document.getElementById('exitModalFsBtn')
+        );
+      }
+      const player = document.getElementById('modalVideoPlayer');
+      const embedContainer = document.getElementById('modalEmbedContainer');
+      player.pause();
+      player.src = '';
+      embedContainer.innerHTML = '';
+      if (ytModalPlayer && typeof ytModalPlayer.stopVideo === 'function') {
+        ytModalPlayer.stopVideo();
+      }
+      document.getElementById('libraryModal').classList.add('hidden');
+    }
+
+    function copyServerCode() {
+      const code = document.getElementById('nodeServerCode').innerText;
+      navigator.clipboard.writeText(code).then(() => showToast('Kod server.js berjaya disalin!'));
+    }
+
+    // Mulakan antaramuka
+    toggleSourceTypeInput();
+    renderAll();
+  </script>
+</body>
+</html>
